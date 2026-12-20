@@ -584,3 +584,214 @@ void playSupplyDetectiveGame(){
         printBanner(false, "It was Block #" + to_string(tIdx) + " (restored).");
     }
 }
+unsigned int xor32(unsigned int a, unsigned int b){
+    unsigned int result = 0, place = 1;//place is the weight of the current bit
+    for(int bit=0;bit<32;bit++){
+        if((a % 2)!=(b % 2)){ //the bit is set only when the two bits differ
+            result+=place;
+        }
+        a /= 2;
+        b/=2;
+        if(bit<31){
+            place *= 2;
+        }
+    }
+    return result;
+}
+
+unsigned int rotl32(unsigned int value, int shift){
+    int normShift=shift % 32;//keeps the shift inside 0 to 31
+    if(normShift<0){
+        normShift += 32;
+    }
+    if(normShift==0){
+        return value;
+    }
+    unsigned long long up=1, down=1;
+    for(int i=0;i<normShift;i++){
+        up *= 2;
+    }
+    for(int i=0;i<32-normShift;i++){
+        down*=2;
+    }
+    return (unsigned int)(((unsigned long long)value*up)%MOD32 + (unsigned long long)value / down);//moves the high bits around to the low end
+}
+
+unsigned int rudelleHash(const char text[], unsigned int prevHash){
+    unsigned long long sum = 0;
+    int len=(int)strlen(text);
+    for(int i=0;i<len;i++){//mixes every character of the text into the running sum
+        int ch = (unsigned char)text[i];
+        if(ch % 2==0){
+            sum+=(unsigned long long)(ch + i*ch);
+        }else if(i + 1<len&&(unsigned char)text[i + 1]!=0){
+            sum += (unsigned int)((double)ch / (double)(unsigned char)text[i + 1]*((i + 1)*ch));
+        }
+        int shift=ch % 16;
+        if(shift==0){
+            shift = 1;//a zero shift would wipe the sum
+        }
+        sum = xor32((unsigned int)sum, rotl32((unsigned int)sum, shift)) % MOD31;
+    }
+    return xor32((unsigned int)((sum*TEAM_SEED) % MOD31), prevHash);
+}
+
+void hashToHex(unsigned int hash, char out[]){
+    const char hexDigits[]="0123456789ABCDEF";
+    for(int i=7;i>=0;i--){ //fills the hex string from the last digit backwards
+        out[i] = hexDigits[hash % 16];
+        hash/=16;
+    }
+    out[8] = '\0';
+}
+
+unsigned int makeValidationHash(unsigned int blockHash, unsigned int validatorHash){
+    char bHex[HASH_HEX_LEN], vHex[HASH_HEX_LEN], joined[20];
+    hashToHex(blockHash, bHex);
+    hashToHex(validatorHash, vHex);
+    strcpy(joined, bHex);
+    strcat(joined, vHex);
+    return rudelleHash(joined, 0);
+}
+
+int gcd(int a, int b){
+    if(a<0){
+        a = -a;
+    }
+    if(b<0){
+        b=-b;
+    }
+    while(b!=0){
+        int r = a % b;
+        a=b;
+        b = r;
+    }
+    return a;
+}
+
+long long modPow(long long base, long long exp, long long mod){
+    if(mod<=0){
+        return 0;
+    }
+    long long res = 1;
+    base%=mod;
+    if(base<0){
+        base += mod;
+    }
+    for(long long i=0;i<exp;i++){
+        res=(res*base) % mod;
+    }
+    return res;
+}
+
+void generateKeyPair(int seed, int& e, int& d, int& n){
+    const int primes[]={101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197};
+    int idxA = ((seed % 20)) % 20;
+    int idxB=(((seed*7+3)%20)) % 20;
+    if(idxB==idxA){
+        idxB = (idxA + 1) % 20; //makes sure the two primes are different
+    }
+    int p = primes[idxA], q = primes[idxB];
+    n=p*q;
+    int phi = (p - 1)*(q - 1);
+    e=RSA_START_E;
+    while(gcd(e, phi)!=1){
+        e += 2;//tries odd values until one is coprime with phi
+    }
+    d = 1;
+    while(((long long)e*d) % phi!=1){
+        d++;//searches for the private exponent
+    }
+}
+
+int signText(const char text[], int d, int n){
+    return (int)modPow((long long)(rudelleHash(text, 0) % (unsigned int)n), d, n);
+}
+
+bool verifySignature(const char text[], int signature, int e, int n){
+    if(n<=0||signature<0){
+        return false;
+    }
+    return modPow((long long)signature, e, n)==(long long)(rudelleHash(text, 0) % (unsigned int)n);
+}
+
+int findWallet(const char name[]){
+    for(int i=0;i<walletCount;i++){
+        if(strcmp(walletName[i], name)==0){
+            return i;
+        }
+    }
+    return -1;
+}
+
+int createWallet(const char name[], int isValidator){
+    if(walletCount>=MAX_WALLETS||findWallet(name)!=-1||(int)strlen(name)>=NAME_LEN){
+        return -1;
+    }
+    int idx = walletCount++;
+    strcpy(walletName[idx], name);
+    generateKeyPair((int)(rudelleHash(name, 0) % SEED_HASH_MOD), walletE[idx], walletD[idx], walletN[idx]);
+    walletBalance[idx]=0;
+    walletIsValidator[idx] = (isValidator!=0) ? 1 : 0;
+    walletCredits[idx]=INITIAL_CREDITS;
+    return idx;
+}
+
+void sortMempoolByFee(){
+    for(int pass=0;pass<mempoolCount-1;pass++){ //bubble sort with the highest fee first
+        for(int i=0;i<mempoolCount-1-pass;i++){
+            int a = mempool[i], b = mempool[i + 1];
+            if(txFee[a]<txFee[b]||(txFee[a]==txFee[b]&&a>b)){
+                mempool[i]=b;
+                mempool[i + 1] = a;
+            }
+        }
+    }
+}
+
+int takeTopTransactions(int maxCount, int chosen[]){
+    if(maxCount<=0||mempoolCount<=0){
+        return 0;
+    }
+    sortMempoolByFee();
+    int taken=(mempoolCount<maxCount) ? mempoolCount : maxCount;
+    for(int i=0;i<taken;i++){
+        chosen[i] = mempool[i];
+    }
+    for(int i=taken;i<mempoolCount;i++){ //shifts the leftover transactions to the front
+        mempool[i - taken]=mempool[i];
+    }
+    mempoolCount -= taken;
+    return taken;
+}
+
+void printBlockList(){
+    cout<<CLR_BLUE<<"\n=== RUDELLE BLOCKCHAIN LEDGER ==="<<CLR_RESET<<endl;
+    for(Block*c=genesisBlock;c!=nullptr;c=c->next){
+        char h[HASH_HEX_LEN];
+        hashToHex(c->blockHash, h);
+        cout<<CLR_BOLD<<"Block #"<<c->index<<CLR_RESET<<" | tick="<<c->timestamp<<" | txs="<<c->transactionCount<<" | auth="<<(c->validatorIndex>=0 ? walletName[c->validatorIndex] : "GENESIS")<<" | hash="<<CLR_CYAN<<h<<CLR_RESET<<endl;
+    }
+}
+
+void printBlockDetails(int blockIndex){
+    Block*c=genesisBlock;
+    while(c!=nullptr&&c->index!=blockIndex){
+        c = c->next;
+    }
+    if(c==nullptr){
+        printBanner(false, "Block not found.");
+        return;
+    }
+    char pH[HASH_HEX_LEN], mH[HASH_HEX_LEN], bH[HASH_HEX_LEN], vH[HASH_HEX_LEN];
+    hashToHex(c->previousHash, pH);
+    hashToHex(c->merkleRoot, mH);
+    hashToHex(c->blockHash, bH);
+    hashToHex(c->validationHash, vH);
+    cout<<CLR_BLUE<<"\n--- Block #"<<c->index<<" ---"<<CLR_RESET<<" auth="<<(c->validatorIndex>=0 ? walletName[c->validatorIndex] : "GENESIS")<<"\nPrev="<<pH<<" | Merkle="<<mH<<" | Hash="<<bH<<" | Val="<<vH<<endl;
+    for(int i=0;i<c->transactionCount;i++){
+        char line[TX_TEXT_LEN];
+        buildTxText(c->transactions[i], line);
+        cout<<"  ["<<i<<"] TX#"<<c->transactions[i]<<": "<<line<<endl;
+    }
+}
